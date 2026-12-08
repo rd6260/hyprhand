@@ -105,6 +105,17 @@ pub struct AudioState {
     pub sources: Vec<AudioDevice>,
     pub recording: Vec<String>,
     pub now_playing: NowPlaying,
+    /// Every MPRIS player, sorted by name; `now_playing` is one of them.
+    #[serde(default)]
+    pub players: Vec<PlayerInfo>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, Clone)]
+pub struct PlayerInfo {
+    pub name: String,
+    pub status: String,
+    pub title: String,
+    pub art_key: String,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]
@@ -112,6 +123,11 @@ pub struct AudioDevice {
     pub id: u32,
     pub name: String,
     pub active: bool,
+    /// Percent, same scale as pactl (100 = 0 dB).
+    #[serde(default)]
+    pub volume: Option<i32>,
+    #[serde(default)]
+    pub muted: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]

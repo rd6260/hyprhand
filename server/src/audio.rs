@@ -1,8 +1,9 @@
 //! Audio: pactl/wpctl/playerctl wrappers for volume, mute, sink selection, and MPRIS.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 
-use protocol::{AudioDevice, AudioState, NowPlaying};
+use protocol::{AudioDevice, AudioState, NowPlaying, PlayerInfo};
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -76,6 +77,25 @@ async fn pw_audio_nodes() -> (Vec<PwNode>, Vec<PwNode>) {
     (sinks, sources)
 }
 
+/// (volume %, muted) per PipeWire node id, from `pactl -f json`.
+async fn device_levels(kind: &str) -> HashMap<u32, (i32, bool)> {
+    let raw = cmd_out(&["pactl", "-f", "json", "list", kind]).await;
+    let Ok(serde_json::Value::Array(arr)) = serde_json::from_str(&raw) else {
+        return HashMap::new();
+    };
+    arr.iter()
+        .filter_map(|d| {
+            let id = d["properties"]["object.id"].as_str()?.parse().ok()?;
+            let pct = d["volume"]
+                .as_object()?
+                .values()
+                .filter_map(|c| c["value_percent"].as_str()?.trim_end_matches('%').parse::<i32>().ok())
+                .max()?;
+            Some((id, (pct, d["mute"].as_bool().unwrap_or(false))))
+        })
+        .collect()
+}
+
 async fn recording_apps() -> Vec<String> {
     // Use pactl list source-outputs to find apps reading the mic
     let raw = cmd_out(&["pactl", "list", "source-outputs"]).await;
@@ -112,34 +132,76 @@ const BROWSER_PREFIXES: &[&str] = &[
     "chromium", "chrome", "brave", "firefox", "vivaldi", "opera", "edge", "microsoft-edge",
 ];
 
-async fn players() -> Vec<(String, String)> {
-    let names_raw = cmd_out(&["playerctl", "-l"]).await;
-    let names: Vec<String> = names_raw.split_whitespace().map(|s| s.to_string()).collect();
-    if names.is_empty() { return vec![]; }
-    let statuses_raw = cmd_out(&["playerctl", "-a", "status"]).await;
-    let statuses: Vec<String> = statuses_raw.lines().map(|s| s.trim().to_string()).collect();
-    names
-        .into_iter()
-        .enumerate()
-        .map(|(i, n)| (n, statuses.get(i).cloned().unwrap_or_default()))
-        .collect()
+/// One MPRIS player as `playerctl -a metadata` reports it.
+struct Track {
+    name: String,
+    status: String,
+    title: String,
+    art_url: String,
+    position_us: Option<i64>,
+    duration_us: Option<i64>,
 }
 
-fn pick_player(players: &[(String, String)]) -> Option<&str> {
-    let has_plasma = players.iter().any(|(n, _)| n.starts_with("plasma-browser-integration"));
+/// The player picked on a client; wins over the automatic choice while it exists.
+static CHOSEN: Mutex<Option<String>> = Mutex::new(None);
+/// art key → art URL for every player in the last snapshot.
+static ART_URLS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
+/// Every player worth showing, sorted by name, in one playerctl call.
+async fn tracks() -> Vec<Track> {
+    let raw = cmd_out(&[
+        "playerctl", "-a", "metadata", "--format",
+        "{{playerInstance}}\t{{status}}\t{{artist}} - {{title}}\t{{mpris:artUrl}}\t{{position}}\t{{mpris:length}}",
+    ])
+    .await;
+    let mut all: Vec<Track> = raw
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.splitn(6, '\t').collect();
+            if f.len() < 6 || f[0].is_empty() { return None; }
+            Some(Track {
+                name: f[0].to_string(),
+                status: f[1].to_string(),
+                title: f[2].trim_matches(|c| c == ' ' || c == '-').to_string(),
+                art_url: f[3].trim().to_string(),
+                position_us: f[4].trim().parse().ok(),
+                duration_us: f[5].trim().parse::<i64>().ok().filter(|&v| v >= 0),
+            })
+        })
+        .collect();
+    let has_plasma = all.iter().any(|t| t.name.starts_with("plasma-browser-integration"));
     let keep = |n: &str| -> bool {
         if n.starts_with("playerctld") { return false; }
         if has_plasma && BROWSER_PREFIXES.iter().any(|p| n.starts_with(p)) { return false; }
         true
     };
-    let cand: Vec<_> = players.iter().filter(|(n, _)| keep(n)).collect();
-    let cand = if cand.is_empty() { players.iter().collect::<Vec<_>>() } else { cand };
+    if all.iter().any(|t| keep(&t.name)) {
+        all.retain(|t| keep(&t.name));
+    }
+    all.sort_by(|a, b| a.name.cmp(&b.name));
+    all
+}
+
+/// The chosen player if it is still around, else the playing one, else the paused one.
+fn current(ts: &[Track]) -> Option<&Track> {
+    let chosen = CHOSEN.lock().unwrap().clone();
+    if let Some(t) = chosen.and_then(|c| ts.iter().find(|t| t.name == c)) {
+        return Some(t);
+    }
     for want in ["Playing", "Paused"] {
-        if let Some((n, _)) = cand.iter().find(|(_, s)| s == want) {
-            return Some(n.as_str());
+        if let Some(t) = ts.iter().find(|t| t.status == want) {
+            return Some(t);
         }
     }
-    cand.first().map(|(n, _)| n.as_str())
+    ts.first()
+}
+
+async fn current_name() -> Option<String> {
+    current(&tracks().await).map(|t| t.name.clone())
+}
+
+fn art_key(url: &str) -> String {
+    if url.is_empty() { String::new() } else { format!("{:x}", md5_short(url)) }
 }
 
 // ── Public snapshot ───────────────────────────────────────────────────────────
@@ -159,55 +221,35 @@ pub async fn snapshot() -> AudioState {
     let default_source = cmd_out(&["pactl", "get-default-source"]).await.trim().to_string();
 
     let (pw_sinks, pw_sources) = pw_audio_nodes().await;
-    let sinks = pw_sinks
+    let (sink_levels, source_levels) =
+        tokio::join!(device_levels("sinks"), device_levels("sources"));
+    let device = |n: &PwNode, default: &str, levels: &HashMap<u32, (i32, bool)>| {
+        let level = levels.get(&n.id);
+        AudioDevice {
+            id: n.id,
+            name: n.desc.clone(),
+            active: n.name == default,
+            volume: level.map(|l| l.0),
+            muted: level.is_some_and(|l| l.1),
+        }
+    };
+    let sinks = pw_sinks.iter().map(|n| device(n, &default_sink, &sink_levels)).collect();
+    let sources = pw_sources.iter().map(|n| device(n, &default_source, &source_levels)).collect();
+
+    let ts = tracks().await;
+    *ART_URLS.lock().unwrap() = Some(
+        ts.iter().filter(|t| !t.art_url.is_empty()).map(|t| (art_key(&t.art_url), t.art_url.clone())).collect(),
+    );
+    let now = current(&ts);
+    let players = ts
         .iter()
-        .map(|s| AudioDevice { id: s.id, name: s.desc.clone(), active: s.name == default_sink })
+        .map(|t| PlayerInfo {
+            name: t.name.clone(),
+            status: t.status.clone(),
+            title: t.title.clone(),
+            art_key: art_key(&t.art_url),
+        })
         .collect();
-    let sources = pw_sources
-        .iter()
-        .map(|s| AudioDevice { id: s.id, name: s.desc.clone(), active: s.name == default_source })
-        .collect();
-
-    let all_players = players().await;
-    let player = pick_player(&all_players).map(|s| s.to_string());
-    let psel = player.as_deref();
-
-    let mut np_args = vec!["playerctl"];
-    if let Some(p) = psel { np_args.extend_from_slice(&["-p", p]); }
-    np_args.extend_from_slice(&["metadata", "--format", "{{status}}|{{artist}} - {{title}}"]);
-    let np_raw = cmd_out(&np_args).await;
-    let (status, title) = np_raw.trim().split_once('|')
-        .map(|(s, t)| (s.to_string(), t.trim_matches(|c| c == ' ' || c == '-').to_string()))
-        .unwrap_or_default();
-
-    // Art URL → short MD5 hex key for cache busting (client fetches /media/art)
-    let art_url = {
-        let mut args = vec!["playerctl"];
-        if let Some(p) = psel { args.extend_from_slice(&["-p", p]); }
-        args.extend_from_slice(&["metadata", "mpris:artUrl"]);
-        cmd_out(&args).await.trim().to_string()
-    };
-    let art_key = if art_url.is_empty() {
-        String::new()
-    } else {
-        format!("{:x}", md5_short(&art_url))
-    };
-
-    // Position / duration
-    let pos_raw = {
-        let mut args = vec!["playerctl"];
-        if let Some(p) = psel { args.extend_from_slice(&["-p", p]); }
-        args.push("position");
-        cmd_out(&args).await
-    };
-    let position_us = pos_raw.trim().parse::<f64>().ok().map(|s| (s * 1_000_000.0) as i64);
-    let dur_raw = {
-        let mut args = vec!["playerctl"];
-        if let Some(p) = psel { args.extend_from_slice(&["-p", p]); }
-        args.extend_from_slice(&["metadata", "mpris:length"]);
-        cmd_out(&args).await
-    };
-    let duration_us = dur_raw.trim().parse::<i64>().ok().filter(|&v| v >= 0);
 
     let recording = recording_apps().await;
 
@@ -218,14 +260,17 @@ pub async fn snapshot() -> AudioState {
         sinks,
         sources,
         recording,
-        now_playing: NowPlaying {
-            status,
-            title,
-            player: player.unwrap_or_default(),
-            art_key,
-            position_us,
-            duration_us,
-        },
+        now_playing: now
+            .map(|t| NowPlaying {
+                status: t.status.clone(),
+                title: t.title.clone(),
+                player: t.name.clone(),
+                art_key: art_key(&t.art_url),
+                position_us: t.position_us,
+                duration_us: t.duration_us,
+            })
+            .unwrap_or_default(),
+        players,
     }
 }
 
@@ -252,19 +297,33 @@ pub async fn set_source(node_id: u32) -> bool {
     cmd_fire(&["wpctl", "set-default", &node_id.to_string()]).await
 }
 
+pub async fn set_device_volume(node_id: u32, pct: i32) -> bool {
+    let pct = pct.clamp(0, 150);
+    cmd_fire(&["wpctl", "set-volume", &node_id.to_string(), &format!("{pct}%")]).await
+}
+
+pub async fn toggle_device_mute(node_id: u32) -> bool {
+    cmd_fire(&["wpctl", "set-mute", &node_id.to_string(), "toggle"]).await
+}
+
+/// Makes `name` the player the deck shows and controls.
+pub async fn choose_player(name: &str) -> bool {
+    if !tracks().await.iter().any(|t| t.name == name) { return false; }
+    *CHOSEN.lock().unwrap() = Some(name.to_string());
+    true
+}
+
 pub async fn media_action(action: &str) -> bool {
     if !["play-pause", "next", "previous"].contains(&action) { return false; }
-    let all_players = players().await;
     let mut args = vec!["playerctl"];
-    let player = pick_player(&all_players).map(|s| s.to_string());
+    let player = current_name().await;
     if let Some(ref p) = player { args.extend_from_slice(&["-p", p]); }
     args.push(action);
     cmd_fire(&args).await
 }
 
 pub async fn seek_position(position_us: i64) -> bool {
-    let all_players = players().await;
-    let player = pick_player(&all_players).map(|s| s.to_string());
+    let player = current_name().await;
     let secs = format!("{:.6}", (position_us as f64) / 1_000_000.0);
     let mut args = vec!["playerctl"];
     if let Some(ref p) = player { args.extend_from_slice(&["-p", p]); }
@@ -282,13 +341,16 @@ fn image_type(data: &[u8]) -> Option<&'static str> {
     None
 }
 
-pub async fn art() -> Option<(String, Vec<u8>)> {
-    let all_players = players().await;
-    let player = pick_player(&all_players).map(|s| s.to_string());
-    let mut args = vec!["playerctl"];
-    if let Some(ref p) = player { args.extend_from_slice(&["-p", p]); }
-    args.extend_from_slice(&["metadata", "mpris:artUrl"]);
-    let url = cmd_out(&args).await.trim().to_string();
+/// Cover art for the player whose art key is `key`, else the current player's.
+pub async fn art(key: Option<&str>) -> Option<(String, Vec<u8>)> {
+    let known = key.and_then(|k| ART_URLS.lock().unwrap().as_ref()?.get(k).cloned());
+    let url = match known {
+        Some(u) => u,
+        None => {
+            let ts = tracks().await;
+            current(&ts)?.art_url.clone()
+        }
+    };
     if url.is_empty() { return None; }
 
     let data = if let Some(path) = url.strip_prefix("file://") {

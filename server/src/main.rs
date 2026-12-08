@@ -138,6 +138,9 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/audio/mute", post(audio_mute))
         .route("/audio/sink", post(audio_sink))
         .route("/audio/source", post(audio_source_route))
+        .route("/audio/device/volume", post(audio_device_volume))
+        .route("/audio/device/mute", post(audio_device_mute))
+        .route("/media/player", post(media_player))
         .route("/media/:action", post(media_action))
         .route("/media/seek", post(media_seek))
         .route("/media/art", get(media_art))
@@ -268,39 +271,72 @@ async fn hypr_move_window(State(_): State<Arc<AppState>>, Json(b): Json<MoveBody
 
 // ── Audio ─────────────────────────────────────────────────────────────────────
 
+/// Re-reads audio right after a control so clients see it without waiting
+/// for the next fast-loop tick.
+fn refresh_audio(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let mut s = state.current_state().as_ref().clone();
+        s.audio = audio::snapshot().await;
+        state.publish(s);
+    });
+}
+
+fn audio_reply(state: Arc<AppState>, ok: bool) -> Json<serde_json::Value> {
+    if ok { refresh_audio(state); }
+    Json(serde_json::json!({ "ok": ok }))
+}
+
 #[derive(Deserialize)]
 struct VolumeBody { pct: i32 }
-async fn audio_volume(State(_): State<Arc<AppState>>, Json(b): Json<VolumeBody>) -> impl IntoResponse {
-    Json(serde_json::json!({ "ok": audio::set_volume(b.pct).await }))
+async fn audio_volume(State(s): State<Arc<AppState>>, Json(b): Json<VolumeBody>) -> impl IntoResponse {
+    audio_reply(s, audio::set_volume(b.pct).await)
 }
 
 #[derive(Deserialize)]
 struct MuteBody { target: Option<String> }
-async fn audio_mute(State(_): State<Arc<AppState>>, Json(b): Json<MuteBody>) -> impl IntoResponse {
-    Json(serde_json::json!({ "ok": audio::toggle_mute(b.target.as_deref().unwrap_or("sink")).await }))
+async fn audio_mute(State(s): State<Arc<AppState>>, Json(b): Json<MuteBody>) -> impl IntoResponse {
+    audio_reply(s, audio::toggle_mute(b.target.as_deref().unwrap_or("sink")).await)
 }
 
 #[derive(Deserialize)]
 struct SinkBody { id: u32 }
-async fn audio_sink(State(_): State<Arc<AppState>>, Json(b): Json<SinkBody>) -> impl IntoResponse {
-    Json(serde_json::json!({ "ok": audio::set_sink(b.id).await }))
+async fn audio_sink(State(s): State<Arc<AppState>>, Json(b): Json<SinkBody>) -> impl IntoResponse {
+    audio_reply(s, audio::set_sink(b.id).await)
 }
-async fn audio_source_route(State(_): State<Arc<AppState>>, Json(b): Json<SinkBody>) -> impl IntoResponse {
-    Json(serde_json::json!({ "ok": audio::set_source(b.id).await }))
+async fn audio_source_route(State(s): State<Arc<AppState>>, Json(b): Json<SinkBody>) -> impl IntoResponse {
+    audio_reply(s, audio::set_source(b.id).await)
 }
 
-async fn media_action(State(_): State<Arc<AppState>>, Path(action): Path<String>) -> impl IntoResponse {
-    Json(serde_json::json!({ "ok": audio::media_action(&action).await }))
+#[derive(Deserialize)]
+struct DeviceVolumeBody { id: u32, pct: i32 }
+async fn audio_device_volume(State(s): State<Arc<AppState>>, Json(b): Json<DeviceVolumeBody>) -> impl IntoResponse {
+    audio_reply(s, audio::set_device_volume(b.id, b.pct).await)
+}
+async fn audio_device_mute(State(s): State<Arc<AppState>>, Json(b): Json<SinkBody>) -> impl IntoResponse {
+    audio_reply(s, audio::toggle_device_mute(b.id).await)
+}
+
+#[derive(Deserialize)]
+struct PlayerBody { name: String }
+async fn media_player(State(s): State<Arc<AppState>>, Json(b): Json<PlayerBody>) -> impl IntoResponse {
+    audio_reply(s, audio::choose_player(&b.name).await)
+}
+
+async fn media_action(State(s): State<Arc<AppState>>, Path(action): Path<String>) -> impl IntoResponse {
+    audio_reply(s, audio::media_action(&action).await)
 }
 
 #[derive(Deserialize)]
 struct SeekBody { position_us: i64 }
-async fn media_seek(State(_): State<Arc<AppState>>, Json(b): Json<SeekBody>) -> impl IntoResponse {
-    Json(serde_json::json!({ "ok": audio::seek_position(b.position_us).await }))
+async fn media_seek(State(s): State<Arc<AppState>>, Json(b): Json<SeekBody>) -> impl IntoResponse {
+    audio_reply(s, audio::seek_position(b.position_us).await)
 }
 
-async fn media_art(State(_): State<Arc<AppState>>) -> Response {
-    match audio::art().await {
+#[derive(Deserialize)]
+struct ArtQuery { k: Option<String> }
+async fn media_art(State(_): State<Arc<AppState>>, Query(q): Query<ArtQuery>) -> Response {
+    match audio::art(q.k.as_deref()).await {
         Some((ct, data)) => (
             [
                 (axum::http::header::CONTENT_TYPE, ct),
