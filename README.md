@@ -9,6 +9,9 @@ trackpad, keyboard, media controls, workspace switching, file drop and more for 
 - **Trackpad and keyboard**: relative mouse, clicks, vertical and horizontal scrolling, and text
   typing through a virtual uinput device. Two-finger gestures go to a virtual multitouch touchpad,
   so libinput sees real pinch gestures.
+- **Gamepad**: the phone app's Gamepad page becomes a virtual Xbox 360 controller (sticks, triggers,
+  bumpers, D-pad, A/B/X/Y, Back/Guide/Start, stick clicks) that games, Steam and SDL recognise
+  without setup. It exists only while the page is open, and each phone is its own player.
 - **Hyprland control**: switch workspaces, focus windows, move windows between workspaces and
   toggle DPMS. Live state comes from Hyprland's event socket.
 - **Audio and media**: volume and mute for the default output and mic, switching output and input
@@ -34,7 +37,7 @@ trackpad, keyboard, media controls, workspace switching, file drop and more for 
 ## Requirements
 
 - Linux running Hyprland (the server talks to Hyprland's IPC sockets directly)
-- Access to `/dev/uinput`, needed for the trackpad and keyboard
+- Access to `/dev/uinput`, needed for the trackpad, keyboard and gamepad
 
 Optional tools; each one enables the feature next to it:
 

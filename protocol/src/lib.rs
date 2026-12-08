@@ -47,6 +47,47 @@ pub enum MouseButton {
     Middle,
 }
 
+// ── Gamepad (phone → server /ws/pad) ─────────────────────────────────────────
+
+/// The whole state of a virtual Xbox 360 pad. Every frame carries everything,
+/// so a lost or late frame is corrected by the next one.
+#[derive(Debug, Default, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+pub struct PadState {
+    /// Held buttons, one bit each; see the `PAD_*` constants.
+    #[serde(default)]
+    pub b: u16,
+    /// Sticks, -32767..=32767; y is positive downwards, as on real pads.
+    #[serde(default)]
+    pub lx: i16,
+    #[serde(default)]
+    pub ly: i16,
+    #[serde(default)]
+    pub rx: i16,
+    #[serde(default)]
+    pub ry: i16,
+    /// Triggers, 0..=255.
+    #[serde(default)]
+    pub lt: u8,
+    #[serde(default)]
+    pub rt: u8,
+}
+
+pub const PAD_A: u16 = 1 << 0;
+pub const PAD_B: u16 = 1 << 1;
+pub const PAD_X: u16 = 1 << 2;
+pub const PAD_Y: u16 = 1 << 3;
+pub const PAD_LB: u16 = 1 << 4;
+pub const PAD_RB: u16 = 1 << 5;
+pub const PAD_BACK: u16 = 1 << 6;
+pub const PAD_START: u16 = 1 << 7;
+pub const PAD_GUIDE: u16 = 1 << 8;
+pub const PAD_LS: u16 = 1 << 9;
+pub const PAD_RS: u16 = 1 << 10;
+pub const PAD_UP: u16 = 1 << 11;
+pub const PAD_DOWN: u16 = 1 << 12;
+pub const PAD_LEFT: u16 = 1 << 13;
+pub const PAD_RIGHT: u16 = 1 << 14;
+
 // ── Live deck state (server → phone /ws broadcast) ───────────────────────────
 
 /// Full state object broadcast over /ws.

@@ -94,7 +94,8 @@ async fn main() -> anyhow::Result<()> {
     let listener = TcpListener::bind(&bind)
         .await
         .with_context(|| format!("Failed to bind to {bind}"))?;
-    axum::serve(listener, app).await?;
+    // Small, frequent input frames (pad, trackpad) must not wait on Nagle.
+    axum::serve(listener, app).tcp_nodelay(true).await?;
     Ok(())
 }
 
@@ -128,6 +129,7 @@ fn build_router(state: Arc<AppState>) -> Router {
         // WebSocket
         .route("/ws", get(ws::ws_state))
         .route("/ws/input", get(ws::ws_input))
+        .route("/ws/pad", get(ws::ws_pad))
         // Hyprland
         .route("/hypr/workspace", post(hypr_workspace))
         .route("/hypr/dpms", post(hypr_dpms))

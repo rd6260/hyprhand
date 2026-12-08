@@ -204,6 +204,121 @@ fn mouse_button_key(button: MouseButton) -> Key {
     }
 }
 
+// ── Virtual gamepad (Xbox 360) ───────────────────────────────────────────────
+
+/// One virtual Xbox 360 pad. It claims the real pad's USB ids so SDL, Steam
+/// and games map it with no setup. The device exists only as long as this
+/// value: while it does, games consider a controller plugged in.
+pub struct Gamepad {
+    dev: VirtualDevice,
+    last: protocol::PadState,
+}
+
+const PAD_KEYS: [(u16, Key); 11] = [
+    (protocol::PAD_A, Key::BTN_SOUTH),
+    (protocol::PAD_B, Key::BTN_EAST),
+    // xpad reports X and Y on these two codes (BTN_X, BTN_Y).
+    (protocol::PAD_X, Key::BTN_NORTH),
+    (protocol::PAD_Y, Key::BTN_WEST),
+    (protocol::PAD_LB, Key::BTN_TL),
+    (protocol::PAD_RB, Key::BTN_TR),
+    (protocol::PAD_BACK, Key::BTN_SELECT),
+    (protocol::PAD_START, Key::BTN_START),
+    (protocol::PAD_GUIDE, Key::BTN_MODE),
+    (protocol::PAD_LS, Key::BTN_THUMBL),
+    (protocol::PAD_RS, Key::BTN_THUMBR),
+];
+
+impl Gamepad {
+    pub fn new() -> anyhow::Result<Self> {
+        use evdev::{AbsInfo, AbsoluteAxisType as A, BusType, InputId, UinputAbsSetup};
+        let mut keys = AttributeSet::<Key>::new();
+        for (_, k) in PAD_KEYS {
+            keys.insert(k);
+        }
+        let stick = AbsInfo::new(0, -32768, 32767, 16, 128, 0);
+        let trigger = AbsInfo::new(0, 0, 255, 0, 0, 0);
+        let hat = AbsInfo::new(0, -1, 1, 0, 0, 0);
+        let mut b = VirtualDeviceBuilder::new()?
+            .name("hyprhand-gamepad")
+            .input_id(InputId::new(BusType::BUS_USB, 0x045e, 0x028e, 0x0114))
+            .with_keys(&keys)?;
+        for (axis, info) in [
+            (A::ABS_X, stick),
+            (A::ABS_Y, stick),
+            (A::ABS_RX, stick),
+            (A::ABS_RY, stick),
+            (A::ABS_Z, trigger),
+            (A::ABS_RZ, trigger),
+            (A::ABS_HAT0X, hat),
+            (A::ABS_HAT0Y, hat),
+        ] {
+            b = b.with_absolute_axis(&UinputAbsSetup::new(axis, info))?;
+        }
+        let dev = b.build()?;
+        tracing::info!("Created virtual gamepad (hyprhand-gamepad)");
+        Ok(Self { dev, last: protocol::PadState::default() })
+    }
+
+    /// Moves the pad to `s`, sending only what changed.
+    pub fn set(&mut self, s: protocol::PadState) -> anyhow::Result<()> {
+        use evdev::AbsoluteAxisType as A;
+        let o = self.last;
+        if s == o {
+            return Ok(());
+        }
+        let abs = |a: A, v: i32| InputEvent::new(EventType::ABSOLUTE, a.0, v);
+        let mut evs = vec![];
+        for (bit, key) in PAD_KEYS {
+            if (s.b ^ o.b) & bit != 0 {
+                evs.push(key_ev(key, s.b & bit != 0));
+            }
+        }
+        let hat = |b: u16, neg: u16, pos: u16| {
+            (b & pos != 0) as i32 - (b & neg != 0) as i32
+        };
+        let (hx, hy) = (
+            hat(s.b, protocol::PAD_LEFT, protocol::PAD_RIGHT),
+            hat(s.b, protocol::PAD_UP, protocol::PAD_DOWN),
+        );
+        if hx != hat(o.b, protocol::PAD_LEFT, protocol::PAD_RIGHT) {
+            evs.push(abs(A::ABS_HAT0X, hx));
+        }
+        if hy != hat(o.b, protocol::PAD_UP, protocol::PAD_DOWN) {
+            evs.push(abs(A::ABS_HAT0Y, hy));
+        }
+        for (a, new, old) in [
+            (A::ABS_X, s.lx as i32, o.lx as i32),
+            (A::ABS_Y, s.ly as i32, o.ly as i32),
+            (A::ABS_RX, s.rx as i32, o.rx as i32),
+            (A::ABS_RY, s.ry as i32, o.ry as i32),
+            (A::ABS_Z, s.lt as i32, o.lt as i32),
+            (A::ABS_RZ, s.rt as i32, o.rt as i32),
+        ] {
+            if new != old {
+                evs.push(abs(a, new));
+            }
+        }
+        evs.push(syn());
+        self.dev.emit(&evs)?;
+        self.last = s;
+        Ok(())
+    }
+
+    /// Lets go of everything.
+    pub fn neutral(&mut self) -> anyhow::Result<()> {
+        self.set(protocol::PadState::default())
+    }
+}
+
+impl Drop for Gamepad {
+    fn drop(&mut self) {
+        // Games keep the last state they saw; never leave a stick pushed.
+        let _ = self.neutral();
+        tracing::info!("Removed virtual gamepad");
+    }
+}
+
 // ── Keyboard ──────────────────────────────────────────────────────────────────
 
 pub fn key_event(key_name: &str, down: bool) -> anyhow::Result<()> {

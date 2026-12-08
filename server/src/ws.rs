@@ -1,4 +1,5 @@
-//! WebSocket handlers: /ws (state broadcast) and /ws/input (HID events).
+//! WebSocket handlers: /ws (state broadcast), /ws/input (HID events) and
+//! /ws/pad (virtual gamepad).
 
 use std::sync::Arc;
 
@@ -143,6 +144,68 @@ async fn dispatch_input(event: InputEvent, st: &AppState) -> anyhow::Result<()> 
         }
     }
     Ok(())
+}
+
+// ── /ws/pad — virtual gamepad ─────────────────────────────────────────────────
+
+/// A pad frame older than this means the phone has gone quiet: let go of
+/// everything rather than keep a stick pushed. Clients resend every second.
+const PAD_STALE: std::time::Duration = std::time::Duration::from_secs(3);
+
+pub async fn ws_pad(
+    State(st): State<Arc<AppState>>,
+    jar: CookieJar,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !auth::ws_authed(&jar, &st.secrets.jwt_key) {
+        return axum::http::StatusCode::UNAUTHORIZED.into_response();
+    }
+    ws.on_upgrade(handle_ws_pad)
+}
+
+/// Each connection is its own controller, so two phones are two players.
+/// The device is made on the first frame and removed when the socket closes.
+async fn handle_ws_pad(socket: WebSocket) {
+    let (_, mut stream) = socket.split();
+    let mut pad: Option<hid::Gamepad> = None;
+    loop {
+        let msg = match tokio::time::timeout(PAD_STALE, stream.next()).await {
+            Ok(Some(m)) => m,
+            Ok(None) => break,
+            Err(_) => {
+                if let Some(p) = pad.as_mut() {
+                    let _ = p.neutral();
+                }
+                continue;
+            }
+        };
+        let text = match msg {
+            Ok(Message::Text(t)) => t,
+            Ok(Message::Close(_)) | Err(_) => break,
+            _ => continue,
+        };
+        let state: protocol::PadState = match serde_json::from_str(&text) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::debug!("ws/pad: bad frame: {e}: {text}");
+                continue;
+            }
+        };
+        if pad.is_none() {
+            match hid::Gamepad::new() {
+                Ok(p) => pad = Some(p),
+                Err(e) => {
+                    tracing::warn!("Cannot create virtual gamepad: {e}");
+                    break;
+                }
+            }
+        }
+        if let Some(p) = pad.as_mut() {
+            if let Err(e) = p.set(state) {
+                tracing::debug!("ws/pad: emit failed: {e}");
+            }
+        }
+    }
 }
 
 /// Convert (monitor_name, fx, fy) fractions to absolute desktop coordinates.
