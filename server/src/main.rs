@@ -212,6 +212,7 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/input/available", get(input_available))
         // Fleet
         .route("/fleet", get(fleet_status))
+        .route("/discover", get(fleet_discover))
         // WebRTC stubs (placeholder)
         .route("/audio/webrtc/offer", post(webrtc_offer_stub))
         .route("/audio/webrtc/stop", post(webrtc_stop_stub))
@@ -666,6 +667,10 @@ async fn input_available(State(_): State<Arc<AppState>>) -> impl IntoResponse {
 
 async fn fleet_status(State(st): State<Arc<AppState>>) -> impl IntoResponse {
     Json(fleet::status(&st.config.load()).await)
+}
+
+async fn fleet_discover(State(st): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(fleet::discover(&st.config.load()).await)
 }
 
 // ── WebRTC stubs ──────────────────────────────────────────────────────────────

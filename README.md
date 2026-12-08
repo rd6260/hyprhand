@@ -28,7 +28,9 @@ trackpad, keyboard, media controls, workspace switching, file drop and more for 
   links, text and files straight to the PC.
 - **System**: CPU, RAM, GPU (NVIDIA) and process telemetry, kill a process, and lock the screen
   with `hyprlock`.
-- **Fleet**: a list of your other hyprhand machines with their online status from Tailscale.
+- **Fleet**: a list of your other hyprhand machines with their online status from Tailscale. The
+  phone app's scan also asks a rig it is logged in to for the Linux machines on your tailnet
+  (`/discover`), so rigs reachable only over Tailscale show up too.
 - **Themes**: `green`, `amber` and `ice` profiles, or `auto` to follow a
   [matugen](https://github.com/InioX/matugen) palette.
 - **Login**: PIN login stored as an argon2 hash, JWT session cookies, and lockout after repeated
