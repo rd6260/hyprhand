@@ -12,6 +12,7 @@ trackpad, keyboard, media controls, workspace switching, file drop and more for 
 - **Gamepad**: the phone app's Gamepad page becomes a virtual Xbox 360 controller (sticks, triggers,
   bumpers, D-pad, A/B/X/Y, Back/Guide/Start, stick clicks) that games, Steam and SDL recognise
   without setup. It exists only while the page is open, and each phone is its own player.
+  Rumble from games is passed back to the phone's vibration motor.
 - **Hyprland control**: switch workspaces, focus windows, move windows between workspaces and
   toggle DPMS. Live state comes from Hyprland's event socket.
 - **Audio and media**: volume and mute for the default output and mic, switching output and input

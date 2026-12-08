@@ -165,44 +165,63 @@ pub async fn ws_pad(
 
 /// Each connection is its own controller, so two phones are two players.
 /// The device is made on the first frame and removed when the socket closes.
+/// Rumble from games goes back down the same socket:
+/// `{"rumble":{"strong":0..65535,"weak":0..65535,"ms":n}}`, where ms 0 means
+/// until the next message, and strong = weak = 0 means stop.
 async fn handle_ws_pad(socket: WebSocket) {
-    let (_, mut stream) = socket.split();
+    let (mut sink, mut stream) = socket.split();
     let mut pad: Option<hid::Gamepad> = None;
+    let mut last_frame = tokio::time::Instant::now();
+    let mut idle = false;
+    let mut tick = tokio::time::interval(std::time::Duration::from_millis(10));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        let msg = match tokio::time::timeout(PAD_STALE, stream.next()).await {
-            Ok(Some(m)) => m,
-            Ok(None) => break,
-            Err(_) => {
+        tokio::select! {
+            msg = stream.next() => {
+                let text = match msg {
+                    Some(Ok(Message::Text(t))) => t,
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                    Some(Ok(_)) => continue,
+                };
+                let state: protocol::PadState = match serde_json::from_str(&text) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        tracing::debug!("ws/pad: bad frame: {e}: {text}");
+                        continue;
+                    }
+                };
+                last_frame = tokio::time::Instant::now();
+                idle = false;
+                if pad.is_none() {
+                    match hid::Gamepad::new() {
+                        Ok(p) => pad = Some(p),
+                        Err(e) => {
+                            tracing::warn!("Cannot create virtual gamepad: {e}");
+                            break;
+                        }
+                    }
+                }
                 if let Some(p) = pad.as_mut() {
+                    if let Err(e) = p.set(state) {
+                        tracing::debug!("ws/pad: emit failed: {e}");
+                    }
+                }
+            }
+            _ = tick.tick() => {
+                let Some(p) = pad.as_mut() else { continue };
+                // A quiet phone may be gone: let go rather than keep a stick pushed.
+                if !idle && last_frame.elapsed() > PAD_STALE {
+                    idle = true;
                     let _ = p.neutral();
                 }
-                continue;
-            }
-        };
-        let text = match msg {
-            Ok(Message::Text(t)) => t,
-            Ok(Message::Close(_)) | Err(_) => break,
-            _ => continue,
-        };
-        let state: protocol::PadState = match serde_json::from_str(&text) {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::debug!("ws/pad: bad frame: {e}: {text}");
-                continue;
-            }
-        };
-        if pad.is_none() {
-            match hid::Gamepad::new() {
-                Ok(p) => pad = Some(p),
-                Err(e) => {
-                    tracing::warn!("Cannot create virtual gamepad: {e}");
-                    break;
+                if let Some(r) = p.poll_rumble() {
+                    let msg = serde_json::json!({
+                        "rumble": { "strong": r.strong, "weak": r.weak, "ms": r.ms }
+                    });
+                    if sink.send(Message::Text(msg.to_string())).await.is_err() {
+                        break;
+                    }
                 }
-            }
-        }
-        if let Some(p) = pad.as_mut() {
-            if let Err(e) = p.set(state) {
-                tracing::debug!("ws/pad: emit failed: {e}");
             }
         }
     }

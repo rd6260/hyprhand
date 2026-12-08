@@ -212,6 +212,20 @@ fn mouse_button_key(button: MouseButton) -> Key {
 pub struct Gamepad {
     dev: VirtualDevice,
     last: protocol::PadState,
+    /// Rumble effects games have uploaded, by id: (strong, weak, length ms).
+    effects: std::collections::HashMap<i16, (u16, u16, u16)>,
+    /// Effects playing now, and when they started.
+    playing: std::collections::HashMap<i16, std::time::Instant>,
+    rumble_sent: Option<Rumble>,
+}
+
+/// What the phone's motor should do: both motors' strength (0..=65535) and
+/// for how long, where 0 means until told otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rumble {
+    pub strong: u16,
+    pub weak: u16,
+    pub ms: u32,
 }
 
 const PAD_KEYS: [(u16, Key); 11] = [
@@ -239,10 +253,14 @@ impl Gamepad {
         let stick = AbsInfo::new(0, -32768, 32767, 16, 128, 0);
         let trigger = AbsInfo::new(0, 0, 255, 0, 0, 0);
         let hat = AbsInfo::new(0, -1, 1, 0, 0, 0);
+        let mut ff = AttributeSet::<evdev::FFEffectType>::new();
+        ff.insert(evdev::FFEffectType::FF_RUMBLE);
         let mut b = VirtualDeviceBuilder::new()?
             .name("hyprhand-gamepad")
             .input_id(InputId::new(BusType::BUS_USB, 0x045e, 0x028e, 0x0114))
-            .with_keys(&keys)?;
+            .with_keys(&keys)?
+            .with_ff(&ff)?
+            .with_ff_effects_max(16);
         for (axis, info) in [
             (A::ABS_X, stick),
             (A::ABS_Y, stick),
@@ -256,8 +274,110 @@ impl Gamepad {
             b = b.with_absolute_axis(&UinputAbsSetup::new(axis, info))?;
         }
         let dev = b.build()?;
+        // Rumble requests are polled; a read must never block the socket loop.
+        // SAFETY: fcntl on the device's own descriptor.
+        unsafe {
+            use std::os::unix::io::AsRawFd;
+            let fd = dev.as_raw_fd();
+            libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK);
+        }
         tracing::info!("Created virtual gamepad (hyprhand-gamepad)");
-        Ok(Self { dev, last: protocol::PadState::default() })
+        Ok(Self {
+            dev,
+            last: protocol::PadState::default(),
+            effects: Default::default(),
+            playing: Default::default(),
+            rumble_sent: None,
+        })
+    }
+
+    /// Answers the kernel's rumble requests from games and returns what the
+    /// phone should now do, when that changed. Call it often (every ~10 ms):
+    /// a game uploading an effect waits for the answer.
+    pub fn poll_rumble(&mut self) -> Option<Rumble> {
+        use evdev::{FFEffectKind, InputEventKind};
+        const UI_FF_UPLOAD: u16 = 1;
+        const UI_FF_ERASE: u16 = 2;
+        let events: Vec<_> = match self.dev.fetch_events() {
+            Ok(evs) => evs.collect(),
+            Err(_) => vec![], // WouldBlock: nothing pending
+        };
+        // The countdown alone isn't news: send only when something started,
+        // stopped or changed strength.
+        let mut changed = false;
+        for ev in events {
+            match ev.kind() {
+                InputEventKind::UInput(UI_FF_UPLOAD) => {
+                    if let Ok(up) = self.dev.process_ff_upload(ev) {
+                        let e = up.effect();
+                        let (strong, weak) = match e.kind {
+                            FFEffectKind::Rumble { strong_magnitude, weak_magnitude } => {
+                                (strong_magnitude, weak_magnitude)
+                            }
+                            _ => (0, 0),
+                        };
+                        let id = up.effect_id();
+                        self.effects.insert(id, (strong, weak, e.replay.length));
+                        changed |= self.playing.contains_key(&id);
+                        // Dropping `up` completes the upload.
+                    }
+                }
+                InputEventKind::UInput(UI_FF_ERASE) => {
+                    if let Ok(er) = self.dev.process_ff_erase(ev) {
+                        let id = er.effect_id() as i16;
+                        self.effects.remove(&id);
+                        changed |= self.playing.remove(&id).is_some();
+                    }
+                }
+                InputEventKind::ForceFeedback(code) => {
+                    let id = code as i16;
+                    if ev.value() > 0 && self.effects.contains_key(&id) {
+                        self.playing.insert(id, std::time::Instant::now());
+                        changed = true;
+                    } else {
+                        changed |= self.playing.remove(&id).is_some();
+                    }
+                }
+                _ => {}
+            }
+        }
+        let now = self.rumble_now();
+        let same = |a: Option<Rumble>, b: Option<Rumble>| match (a, b) {
+            (Some(a), Some(b)) => (a.strong, a.weak) == (b.strong, b.weak),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        if !changed && same(now, self.rumble_sent) {
+            return None;
+        }
+        self.rumble_sent = now;
+        Some(now.unwrap_or(Rumble { strong: 0, weak: 0, ms: 0 }))
+    }
+
+    /// Every playing effect combined: the strongest of each motor, for as
+    /// long as the longest still has to run. None when nothing is playing.
+    fn rumble_now(&mut self) -> Option<Rumble> {
+        let effects = &self.effects;
+        self.playing.retain(|id, at| match effects.get(id) {
+            Some(&(_, _, len)) => len == 0 || at.elapsed().as_millis() < len as u128,
+            None => false,
+        });
+        let mut r = Rumble { strong: 0, weak: 0, ms: 0 };
+        let mut forever = false;
+        for (id, at) in &self.playing {
+            let (strong, weak, len) = self.effects[id];
+            r.strong = r.strong.max(strong);
+            r.weak = r.weak.max(weak);
+            if len == 0 {
+                forever = true;
+            } else {
+                let left = (len as u128).saturating_sub(at.elapsed().as_millis()) as u32;
+                r.ms = r.ms.max(left);
+            }
+        }
+        if forever {
+            r.ms = 0;
+        }
+        (r.strong > 0 || r.weak > 0).then_some(r)
     }
 
     /// Moves the pad to `s`, sending only what changed.
