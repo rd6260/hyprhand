@@ -101,8 +101,20 @@ hyprhand set-pin 1234
 ### 4. Run it
 
 ```sh
-hyprhand
+hyprhand start      # in the background
 ```
+
+| Command | What it does |
+|---|---|
+| `hyprhand` / `hyprhand run` | Run in this terminal |
+| `hyprhand start` | Start in the background, logging to `~/.local/state/hyprhand/hyprhand.log` |
+| `hyprhand stop` | Stop the server, however it was started |
+| `hyprhand restart` | Stop it if it is running, then start it in the background |
+| `hyprhand status` | Show the pid, uptime and address; exits 3 when it isn't running |
+| `hyprhand log [-n 50] [-f]` | Show the last lines of the log, `-f` to follow it |
+
+Only one server runs per user; a second `hyprhand run` refuses to start. `hyprhand start` run from
+outside Hyprland (a TTY or SSH) attaches to the newest running Hyprland session.
 
 The first run creates `~/.config/hyprhand/hyprhand.json`. The server listens on
 `127.0.0.1:8765` by default. Your phone can't reach that address, so either set `server.bind` to a
@@ -111,7 +123,7 @@ LAN or Tailscale IP (see [Configuration](#configuration)) or put a reverse proxy
 To start it with Hyprland, add this to `hyprland.conf`:
 
 ```ini
-exec-once = hyprhand
+exec-once = hyprhand start
 ```
 
 ### 5. Connect from your phone

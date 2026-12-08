@@ -7,6 +7,7 @@ mod brightness;
 mod clipboard;
 mod config;
 mod context;
+mod daemon;
 mod fleet;
 mod grab;
 mod hid;
@@ -54,6 +55,25 @@ enum Command {
         #[arg(help = "The PIN to set (e.g. hyprhand set-pin 1234)")]
         pin: String,
     },
+    /// Run the server in this terminal (the default with no command).
+    Run,
+    /// Start the server in the background, logging to the state directory.
+    Start,
+    /// Stop the running server, whether started with `start` or in a terminal.
+    Stop,
+    /// Stop the server if it is running, then start it in the background.
+    Restart,
+    /// Show whether the server is running, its pid, uptime and address.
+    Status,
+    /// Print the background server's log.
+    Log {
+        /// How many lines from the end to show.
+        #[arg(short = 'n', long, default_value_t = 50)]
+        lines: usize,
+        /// Keep printing new lines as they are written.
+        #[arg(short, long)]
+        follow: bool,
+    },
 }
 
 // ── Entry point ───────────────────────────────────────────────────────────────
@@ -65,19 +85,31 @@ async fn main() -> anyhow::Result<()> {
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "hyprhand=info".parse().unwrap()),
         )
+        // No colour codes in the log file `hyprhand start` writes to.
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
         .init();
 
     let cli = Cli::parse();
 
-    if let Some(Command::SetPin { pin }) = cli.cmd {
-        // Ensure config dir exists before writing secrets.
-        let _ = config::load_or_create()?;
-        auth::set_pin(&pin)?;
-        info!("PIN updated successfully.");
-        return Ok(());
+    match cli.cmd {
+        Some(Command::SetPin { pin }) => {
+            // Ensure config dir exists before writing secrets.
+            let _ = config::load_or_create()?;
+            auth::set_pin(&pin)?;
+            info!("PIN updated successfully.");
+            return Ok(());
+        }
+        Some(Command::Start) => return daemon::start(),
+        Some(Command::Stop) => return daemon::stop(),
+        Some(Command::Restart) => return daemon::restart(),
+        Some(Command::Status) => return daemon::status(),
+        Some(Command::Log { lines, follow }) => return daemon::log(lines, follow),
+        Some(Command::Run) | None => {}
     }
 
     let cfg = config::load_or_create()?;
+    // One server per user: also what `stop` and `status` find it by.
+    let _lock = daemon::acquire()?;
     let secrets = auth::load_or_create_secrets()?;
 
     let app_state = Arc::new(AppState::new(cfg.clone(), secrets));
@@ -90,10 +122,10 @@ async fn main() -> anyhow::Result<()> {
     let app = build_router(app_state.clone());
 
     let bind = format!("{}:{}", cfg.server.bind, cfg.server.port);
-    info!("hyprhand listening on http://{}", bind);
     let listener = TcpListener::bind(&bind)
         .await
         .with_context(|| format!("Failed to bind to {bind}"))?;
+    info!("hyprhand listening on http://{}", bind);
     // Small, frequent input frames (pad, trackpad) must not wait on Nagle.
     axum::serve(listener, app).tcp_nodelay(true).await?;
     Ok(())
