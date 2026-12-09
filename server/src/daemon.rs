@@ -80,6 +80,10 @@ struct Running {
     since: i64,
 }
 
+pub fn is_running() -> bool {
+    running().is_some()
+}
+
 fn running() -> Option<Running> {
     let mut f = File::open(pid_path()).ok()?;
     if try_lock(&f) {
@@ -241,6 +245,9 @@ pub fn status() -> anyhow::Result<()> {
     println!("  pid      {}", r.pid);
     println!("  up       {up}");
     println!("  address  {}", address());
+    if let Some(t) = crate::transfer::summary() {
+        println!("  files    {t}");
+    }
     if r.background {
         println!("  log      {}", log_path().display());
     } else {

@@ -97,6 +97,16 @@ pub struct DeckState {
     pub audio: AudioState,
     pub telemetry: TelemetryState,
     pub sysinfo: SysInfoState,
+    /// Files `hyprhand send` queued for the phone, waiting to be fetched.
+    #[serde(default)]
+    pub outbox: Vec<OutboxItem>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct OutboxItem {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]

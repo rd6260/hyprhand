@@ -24,9 +24,13 @@ trackpad, keyboard, media controls, workspace switching, file drop and more for 
 - **Modes**: scenes made of steps that launch apps on chosen workspaces, close or move windows by
   match, and focus a workspace.
 - **Context strip**: per-app shortcut buttons that show up when a given app is open or focused.
-- **Files and clipboard**: take a screenshot of any monitor, grab a frame from a webcam, upload files
-  to `~/hyprhand-drop`, and read or write the desktop clipboard. Android's share sheet can send
-  links, text and files straight to the PC.
+- **Files and clipboard**: take a screenshot of any monitor, grab a frame from a webcam, and read or
+  write the desktop clipboard. Android's share sheet can send links, text and files straight to the
+  PC.
+- **File transfers, both ways**: files from the phone land in `~/hyprhand-drop`; `hyprhand send`
+  puts files on the phone. There is no size limit, and transfers can be paused, resumed, and pick
+  up where they broke off after a dropped connection or a restart. Watch them with
+  `hyprhand transfers -w`.
 - **System**: CPU, RAM, GPU (NVIDIA) and process telemetry, kill a process, and lock the screen
   with `hyprlock`.
 - **Fleet**: a list of your other hyprhand machines with their online status from Tailscale. The
@@ -115,6 +119,8 @@ hyprhand start      # in the background
 | `hyprhand restart` | Stop it if it is running, then start it in the background |
 | `hyprhand status` | Show the pid, uptime and address; exits 3 when it isn't running |
 | `hyprhand log [-n 50] [-f]` | Show the last lines of the log, `-f` to follow it |
+| `hyprhand send FILE...` | Queue files for the phone; the app fetches them, in the background too |
+| `hyprhand transfers [-w]` | Show transfers in both directions with progress and speed, `-w` to watch live |
 
 Only one server runs per user; a second `hyprhand run` refuses to start. `hyprhand start` run from
 outside Hyprland (a TTY or SSH) attaches to the newest running Hyprland session.

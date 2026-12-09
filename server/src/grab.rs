@@ -100,7 +100,7 @@ pub fn save_upload(filename: &str, data: &[u8]) -> Value {
     }
 }
 
-fn unique_path(path: &Path) -> std::path::PathBuf {
+pub fn unique_path(path: &Path) -> std::path::PathBuf {
     if !path.exists() { return path.to_owned(); }
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");

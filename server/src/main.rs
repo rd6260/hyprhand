@@ -18,6 +18,7 @@ mod state;
 mod sysinfo;
 mod telemetry;
 mod theme;
+mod transfer;
 mod ws;
 
 use std::sync::Arc;
@@ -32,6 +33,7 @@ use axum::{
     Router,
 };
 use axum_extra::extract::CookieJar;
+use axum::extract::DefaultBodyLimit;
 use clap::{Parser, Subcommand};
 use serde::Deserialize;
 use tokio::net::TcpListener;
@@ -74,6 +76,17 @@ enum Command {
         #[arg(short, long)]
         follow: bool,
     },
+    /// Send files to the phone; it fetches them in the background.
+    Send {
+        #[arg(required = true, help = "Files to send")]
+        files: Vec<std::path::PathBuf>,
+    },
+    /// Show file transfers between the phone and this machine, with progress.
+    Transfers {
+        /// Keep the list on screen and update it live.
+        #[arg(short, long)]
+        watch: bool,
+    },
 }
 
 // ── Entry point ───────────────────────────────────────────────────────────────
@@ -104,6 +117,8 @@ async fn main() -> anyhow::Result<()> {
         Some(Command::Restart) => return daemon::restart(),
         Some(Command::Status) => return daemon::status(),
         Some(Command::Log { lines, follow }) => return daemon::log(lines, follow),
+        Some(Command::Send { files }) => return transfer::send(&files),
+        Some(Command::Transfers { watch }) => return transfer::show(watch),
         Some(Command::Run) | None => {}
     }
 
@@ -118,6 +133,8 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(hypr::watch_events(app_state.clone()));
     tokio::spawn(state::fast_loop(app_state.clone()));
     tokio::spawn(state::slow_loop(app_state.clone()));
+    tokio::spawn(transfer::status_loop());
+    tokio::spawn(transfer::outbox_loop(app_state.clone()));
 
     let app = build_router(app_state.clone());
 
@@ -203,11 +220,19 @@ fn build_router(state: Arc<AppState>) -> Router {
         // Files
         .route("/screenshot", get(screenshot_handler))
         .route("/cameras", get(cameras_handler))
-        .route("/upload", post(upload_handler))
+        .route("/upload", post(upload_handler).layer(DefaultBodyLimit::disable()))
+        .route("/transfer/up", post(transfer::up_start))
+        .route(
+            "/transfer/up/:id",
+            get(transfer::up_status).put(transfer::up_put).delete(transfer::up_cancel),
+        )
+        .route("/transfer/out", get(transfer::out_list))
+        .route("/transfer/out/:id", get(transfer::out_get).delete(transfer::out_cancel))
+        .route("/transfer/out/:id/done", post(transfer::out_done))
         // Clipboard
         .route("/clipboard", get(clipboard_read).post(clipboard_write))
         // Share (authenticated path from service worker)
-        .route("/share/api", post(share_api))
+        .route("/share/api", post(share_api).layer(DefaultBodyLimit::disable()))
         // HID availability probe
         .route("/input/available", get(input_available))
         // Fleet
@@ -623,10 +648,44 @@ async fn cameras_handler(State(_): State<Arc<AppState>>) -> impl IntoResponse {
 }
 
 async fn upload_handler(State(_): State<Arc<AppState>>, mut multipart: Multipart) -> impl IntoResponse {
-    while let Ok(Some(field)) = multipart.next_field().await {
-        let name = field.file_name().unwrap_or("upload").to_string();
-        let data = field.bytes().await.unwrap_or_default().to_vec();
-        return Json(grab::save_upload(&name, &data));
+    use tokio::io::AsyncWriteExt;
+    while let Ok(Some(mut field)) = multipart.next_field().await {
+        let name = std::path::Path::new(field.file_name().unwrap_or("upload"))
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|n| !n.is_empty() && n != "..")
+            .unwrap_or_else(|| "upload".into());
+        let dir = dirs::home_dir().unwrap_or_else(|| ".".into()).join("hyprhand-drop");
+        let _ = tokio::fs::create_dir_all(&dir).await;
+        let dest = grab::unique_path(&dir.join(&name));
+        let mut f = match tokio::fs::File::create(&dest).await {
+            Ok(f) => f,
+            Err(e) => return Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        };
+        // Streamed to disk: no size limit, and no copy of the file in memory.
+        let mut size = 0u64;
+        loop {
+            match field.chunk().await {
+                Ok(Some(b)) => {
+                    if let Err(e) = f.write_all(&b).await {
+                        let _ = tokio::fs::remove_file(&dest).await;
+                        return Json(serde_json::json!({ "ok": false, "error": e.to_string() }));
+                    }
+                    size += b.len() as u64;
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    let _ = tokio::fs::remove_file(&dest).await;
+                    return Json(serde_json::json!({ "ok": false, "error": e.to_string() }));
+                }
+            }
+        }
+        let _ = f.flush().await;
+        return Json(serde_json::json!({
+            "ok": true,
+            "name": dest.file_name().unwrap().to_string_lossy(),
+            "size": size,
+        }));
     }
     Json(serde_json::json!({ "ok": false, "error": "no file" }))
 }
