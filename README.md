@@ -1,50 +1,35 @@
 # hyprhand
 
-A remote control for your [Hyprland](https://hyprland.org) desktop that you use from your phone.
-It's one Rust binary that serves an installable web app (PWA). Open it on your phone and you get a
-trackpad, keyboard, media controls, workspace switching, file drop and more for the machine it runs on.
+Control your [Hyprland](https://hyprland.org) desktop from your phone: one Rust binary that serves
+a trackpad, keyboard, gamepad, media controls and more as an installable web app.
+
+> [!TIP]
+> **Use the [hyprhand-mobile](https://github.com/rd6260/hyprhand-mobile) app as your client.** It's
+> the preferred way to connect. The built-in web app works too, from any phone browser.
 
 ## Features
 
-- **Trackpad and keyboard**: relative mouse, clicks, vertical and horizontal scrolling, and text
-  typing through a virtual uinput device. Two-finger gestures go to a virtual multitouch touchpad,
-  so libinput sees real pinch gestures.
-- **Gamepad**: the phone app's Gamepad page becomes a virtual Xbox 360 controller (sticks, triggers,
-  bumpers, D-pad, A/B/X/Y, Back/Guide/Start, stick clicks) that games, Steam and SDL recognise
-  without setup. It exists only while the page is open, and each phone is its own player.
-  Rumble from games is passed back to the phone's vibration motor.
-- **Hyprland control**: switch workspaces, focus windows, move windows between workspaces and
-  toggle DPMS. Live state comes from Hyprland's event socket.
-- **Audio and media**: volume and mute for the default output and mic, switching output and input
-  devices, and MPRIS playback control (play/pause, skip, seek, album art) for every player.
-- **Brightness**: laptop backlight through `brightnessctl` and external monitors through DDC/CI
-  (`ddcutil`).
-- **Commands**: a grid of shell commands you define and run with one tap. You can add, edit,
-  reorder and delete them from the app.
-- **Modes**: scenes made of steps that launch apps on chosen workspaces, close or move windows by
-  match, and focus a workspace.
-- **Context strip**: per-app shortcut buttons that show up when a given app is open or focused.
-- **Files and clipboard**: take a screenshot of any monitor, grab a frame from a webcam, and read or
-  write the desktop clipboard. Android's share sheet can send links, text and files straight to the
-  PC.
-- **File transfers, both ways**: files from the phone land in `~/hyprhand-drop`; `hyprhand send`
-  puts files on the phone. There is no size limit, and transfers can be paused, resumed, and pick
-  up where they broke off after a dropped connection or a restart. Watch them with
-  `hyprhand transfers -w`.
-- **System**: CPU, RAM, GPU (NVIDIA) and process telemetry, kill a process, and lock the screen
-  with `hyprlock`.
-- **Fleet**: a list of your other hyprhand machines with their online status from Tailscale. The
-  phone app's scan also asks a rig it is logged in to for the Linux machines on your tailnet
-  (`/discover`), so rigs reachable only over Tailscale show up too.
-- **Themes**: `green`, `amber` and `ice` profiles, or `auto` to follow a
-  [matugen](https://github.com/InioX/matugen) palette.
-- **Login**: PIN login stored as an argon2 hash, JWT session cookies, and lockout after repeated
-  failed attempts.
+| Feature | What it does | Supported by PWA |
+| --- | --- | --- |
+| **Trackpad and keyboard** | Relative mouse, clicks, vertical and horizontal scrolling, and text typing through a virtual uinput device. Two-finger gestures go to a virtual multitouch touchpad, so libinput sees real pinch gestures. | Yes |
+| **Gamepad** | The phone app's Gamepad page becomes a virtual Xbox 360 controller (sticks, triggers, bumpers, D-pad, A/B/X/Y, Back/Guide/Start, stick clicks) that games, Steam and SDL recognise without setup. It exists only while the page is open, and each phone is its own player. Rumble from games is passed back to the phone's vibration motor. | No, app only |
+| **Hyprland control** | Switch workspaces, focus windows, move windows between workspaces and toggle DPMS. Live state comes from Hyprland's event socket. | Yes |
+| **Audio and media** | Volume and mute for the default output and mic, switching output and input devices, and MPRIS playback control (play/pause, skip, seek, album art) for every player. | Yes |
+| **Brightness** | Laptop backlight through `brightnessctl` and external monitors through DDC/CI (`ddcutil`). | Yes |
+| **Commands** | A grid of shell commands you define and run with one tap. You can add, edit, reorder and delete them from the app. | Yes |
+| **Modes** | Scenes made of steps that launch apps on chosen workspaces, close or move windows by match, and focus a workspace. | Yes |
+| **Context strip** | Per-app shortcut buttons that show up when a given app is open or focused. | Yes |
+| **Files and clipboard** | Take a screenshot of any monitor, grab a frame from a webcam, and read or write the desktop clipboard. Android's share sheet can send links, text and files straight to the PC. | Yes |
+| **File transfers, both ways** | Files from the phone land in `~/hyprhand-drop`; `hyprhand send` puts files on the phone. There is no size limit, and transfers can be paused, resumed, and pick up where they broke off after a dropped connection or a restart. Watch them with `hyprhand transfers -w`. | Partly |
+| **System** | CPU, RAM, GPU (NVIDIA) and process telemetry, kill a process, and lock the screen with `hyprlock`. | Yes |
+| **Fleet** | A list of your other hyprhand machines with their online status from Tailscale. The phone app's scan also asks a rig it is logged in to for the Linux machines on your tailnet (`/discover`), so rigs reachable only over Tailscale show up too. | Partly |
+| **Themes** | `green`, `amber` and `ice` profiles, or `auto` to follow a [matugen](https://github.com/InioX/matugen) palette. | Yes |
+| **Login** | PIN login stored as an argon2 hash, JWT session cookies, and lockout after repeated failed attempts. | Yes |
 
 ## Requirements
 
 - Linux running Hyprland (the server talks to Hyprland's IPC sockets directly)
-- Access to `/dev/uinput`, needed for the trackpad, keyboard and gamepad
+- Access to `/dev/uinput`, needed for the trackpad, keyboard and gamepad ([setup guide](doc/uinput.md))
 
 Optional tools; each one enables the feature next to it:
 
@@ -90,14 +75,7 @@ cargo install --path server
 
 ### 2. Allow uinput access
 
-```sh
-echo 'KERNEL=="uinput", GROUP="input", MODE="0660"' | sudo tee /etc/udev/rules.d/99-uinput.rules
-echo uinput | sudo tee /etc/modules-load.d/uinput.conf
-sudo usermod -aG input "$USER"
-sudo modprobe uinput && sudo udevadm control --reload && sudo udevadm trigger
-```
-
-Log out and back in so the group change takes effect.
+Follow the [uinput setup guide](doc/uinput.md).
 
 ### 3. Set a PIN
 
@@ -111,6 +89,23 @@ hyprhand set-pin 1234
 hyprhand start      # in the background
 ```
 
+### 5. Connect from your phone
+
+#### Mobile app (preferred)
+
+Install [hyprhand-mobile](https://github.com/rd6260/hyprhand-mobile) and add this PC as a rig.
+
+#### Browser
+
+Open `http://<server-ip>:8765` in any browser and log in with your PIN.
+
+#### PWA
+
+Installing the PWA needs HTTPS through Tailscale Serve. Follow the
+[PWA over Tailscale guide](doc/pwa-tailscale.md).
+
+## Usage
+
 | Command | What it does |
 |---|---|
 | `hyprhand` / `hyprhand run` | Run in this terminal |
@@ -122,84 +117,45 @@ hyprhand start      # in the background
 | `hyprhand send FILE...` | Queue files for the phone; the app fetches them, in the background too |
 | `hyprhand transfers [-w]` | Show transfers in both directions with progress and speed, `-w` to watch live |
 
-Only one server runs per user; a second `hyprhand run` refuses to start. `hyprhand start` run from
-outside Hyprland (a TTY or SSH) attaches to the newest running Hyprland session.
-
-The first run creates `~/.config/hyprhand/hyprhand.json`. The server listens on
-`127.0.0.1:8765` by default. Your phone can't reach that address, so either set `server.bind` to a
-LAN or Tailscale IP (see [Configuration](#configuration)) or put a reverse proxy in front of it.
-
-To start it with Hyprland, add this to `hyprland.conf`:
-
-```ini
-exec-once = hyprhand start
-```
-
-### 5. Connect from your phone
-
-Open `http://<pc-address>:8765`, log in with your PIN, then choose **Add to Home Screen** / **Install app**
-for the full-screen app.
-
-> Browsers only allow installing a PWA and the share target over HTTPS (or localhost).
-> [Tailscale Serve](https://tailscale.com/kb/1312/serve) is the easiest way to get HTTPS:
-> `tailscale serve --bg 8765`.
 
 ## Configuration
 
-Everything lives in `~/.config/hyprhand/hyprhand.json`. You can also edit it from the **Config**
-panel in the app. Missing fields use their defaults, and each save keeps the previous version as
-`hyprhand.json.bak`.
+Settings live in `~/.config/hyprhand/hyprhand.json`; you can also edit them from the app's
+**Config** panel. Missing fields use defaults, and every save keeps the old file as `hyprhand.json.bak`.
+
+| Key | What it sets |
+| --- | --- |
+| `server` | `bind` address (default `127.0.0.1`), `port` (default `8765`), `web_dir` to serve the UI from disk |
+| `auth` | Session length in hours, failed logins before lockout, and the base lockout time in seconds |
+| `theme` | `profile`: `green`, `amber`, `ice` or `auto` (follows `matugen_palette`) |
+| `commands` | One-tap shell commands: `label` and `cmd` |
+| `modes` | Named scenes of `launch`, `close`, `move` and `focus` steps |
+| `context` | Per-app shortcut keys, shown while the app is open (`persist`) or focused (`focus`) |
+| `fleet` | Your other hyprhand machines: `name`, `label`, `url` |
 
 ```jsonc
 {
-  "server": { "bind": "127.0.0.1", "port": 8765, "web_dir": null },
-  "auth":   { "session_hours": 168, "max_attempts": 5, "lockout_base_seconds": 30 },
-  "theme":  { "profile": "green", "matugen_palette": null },
-
-  "commands": [
-    { "label": "Suspend", "cmd": "systemctl suspend" }
-  ],
-
-  "modes": [
-    {
-      "name": "Work",
-      "steps": [
-        { "type": "launch", "cmd": "firefox", "workspace": 1, "match": "firefox", "once": true },
-        { "type": "launch", "cmd": "kitty", "workspace": 2 },
-        { "type": "close", "match": "discord" },
-        { "type": "focus", "workspace": 1 }
-      ]
-    }
-  ],
-
-  "context": {
-    "apps": {
-      "mpv": {
-        "label": "mpv",
-        "show": "focus",
-        "controls": [
-          { "label": "Fullscreen", "key": "f" },
-          { "label": "Subs", "key": "v" }
-        ]
-      }
-    }
-  },
-
-  "fleet": {
-    "hosts": [{ "name": "laptop", "label": "Laptop", "url": "https://laptop.tailnet.ts.net" }]
-  }
+  "server":   { "bind": "127.0.0.1", "port": 8765 },
+  "commands": [{ "label": "Suspend", "cmd": "systemctl suspend" }],
+  "modes": [{
+    "name": "Work",
+    "steps": [
+      { "type": "launch", "cmd": "firefox", "workspace": 1, "match": "firefox", "once": true },
+      { "type": "close", "match": "discord" },
+      { "type": "focus", "workspace": 1 }
+    ]
+  }],
+  "context": { "apps": { "mpv": { "label": "mpv", "show": "focus",
+    "controls": [{ "label": "Fullscreen", "key": "f" }] } } },
+  "fleet": { "hosts": [{ "name": "laptop", "url": "https://laptop.tailnet.ts.net" }] }
 }
 ```
 
-`web_dir` serves the UI from a folder on disk instead of the copy built into the binary, which is
-handy when working on `web/`. Logging level is set with `RUST_LOG`, e.g. `RUST_LOG=hyprhand=debug`.
+Set the log level with `RUST_LOG`, e.g. `RUST_LOG=hyprhand=debug`.
 
 ## Security
 
-Anyone with the PIN gets full keyboard and mouse control and can run any command you've configured.
-Keep it on `127.0.0.1` or a private network such as Tailscale, and don't expose it to the internet.
+The PIN gives full keyboard and mouse control and runs any configured command.
 
-## Releases
-
-Pushing a `v*` tag runs `.github/workflows/release.yml`. It builds x86_64 and aarch64 Linux
-binaries and publishes them to a GitHub release.
+- Keep hyprhand on `127.0.0.1` or a private network like Tailscale. Never expose it to the internet.
+- Use a PIN that isn't easy to guess. Repeated failed logins trigger a lockout.
